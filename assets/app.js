@@ -12,9 +12,21 @@
   var view = document.getElementById("view");
 
   /* ---------- الحالة ---------- */
-  function load() { try { return JSON.parse(localStorage.getItem("dk.v1")) || {}; } catch (e) { return {}; } }
-  var S = Object.assign({ unlocked: false, done: {}, exams: {}, drafts: {}, reps: {} }, load());
-  function save() { try { localStorage.setItem("dk.v1", JSON.stringify(S)); } catch (e) {} }
+  var DEF = { unlocked: false, done: {}, exams: {}, drafts: {}, dts: {}, reps: {} };
+  function loadFrom(key) { try { return JSON.parse(localStorage.getItem(key)) || {}; } catch (e) { return {}; } }
+  function localKey() { var u = window.DKAuth && window.DKAuth.uid(); return u ? "dk.v1:u:" + u : "dk.v1"; }
+  function load() { return loadFrom(localKey()); }
+  function stateOf(o) {
+    var s = Object.assign({}, DEF, o || {});
+    s.done = s.done || {}; s.exams = s.exams || {}; s.drafts = s.drafts || {};
+    s.dts = s.dts || {}; s.reps = s.reps || {};
+    return s;
+  }
+  var S = stateOf(load());
+  function save() {
+    try { localStorage.setItem(localKey(), JSON.stringify(S)); } catch (e) {}
+    if (window.DKAuth) window.DKAuth.scheduleSync(S);
+  }
 
   function levelById(id) { for (var i = 0; i < LEVELS.length; i++) if (LEVELS[i].id === id) return LEVELS[i]; return null; }
   function modById(lv, id) { for (var i = 0; i < lv.modules.length; i++) if (lv.modules[i].id === id) return lv.modules[i]; return null; }
@@ -88,7 +100,7 @@
       '<p>' + esc(reason || "الموديول الأول في A1 مفتوح للكل. باقي الموديولات والامتحانات بتتفتح بكود.") + '</p>' +
       '<p style="font-size:12.5px">اكتب كومنت فيه كلمة <b style="font-family:var(--f-de)">Deutsch</b> على البوست، وهنبعتلك الكود. مفيش دفع على الموقع — الكود بس.</p>' +
       '<div class="row"><input class="inp de" id="codeInput" placeholder="الكود" autocomplete="off"><button class="btn btn-solid" id="codeGo" type="button">فتح</button></div>' +
-      '<p style="margin-top:12px;font-size:11.5px;color:var(--faint)">الكود بيتخزن على جهازك بس، مفيش سيرفر ومفيش حسابات.</p>'
+      '<p style="margin-top:12px;font-size:11.5px;color:var(--faint)">الكود بيتخزن على جهازك، ولو سجّلت دخول بيتحفظ على حسابك ويمشي معاك على أي جهاز.</p>'
     );
     var inp = document.getElementById("codeInput");
     inp.focus();
@@ -107,6 +119,145 @@
       document.getElementById("okBtn").onclick = closeModal;
     } else codeModal();
   };
+
+  /* ---------- الحساب ---------- */
+  function acctLabel() {
+    var b = document.getElementById("acctBtn");
+    if (!b) return;
+    var email = window.DKAuth && window.DKAuth.email();
+    b.textContent = email ? "حسابي" : "تسجيل الدخول";
+    b.classList.toggle("on", !!email);
+  }
+
+  function authErr(e) {
+    var code = (e && e.code) || "", msg = (e && e.message) || "";
+    if (code === "invalid_credentials" || /invalid login/i.test(msg)) return "الإيميل أو كلمة السر مش صح.";
+    if (code === "user_already_exists" || /already registered/i.test(msg)) return "الإيميل ده عليه حساب بالفعل — سجّل دخول.";
+    if (code === "weak_password" || /password should be|weak/i.test(msg)) return "كلمة السر ضعيفة — خليها ٨ حروف على الأقل.";
+    if (code === "email_address_invalid" || /invalid email/i.test(msg)) return "اكتب إيميل صحيح.";
+    if (code === "email_not_confirmed") return "لازم تأكّد الإيميل الأول — شوف بريدك.";
+    if (code === "over_email_send_rate_limit" || /rate limit/i.test(msg)) return "بعتنالك رسايل كتير — استنى شوية وجرّب تاني.";
+    if (code === "no_lib") return "مكتبة الحساب مش محمّلة — حدّث الصفحة.";
+    if (/fetch|network/i.test(msg)) return "مفيش اتصال بالنت. جرّب تاني.";
+    return "حصلت مشكلة: " + (msg || "جرّب تاني");
+  }
+
+  function syncText(st) {
+    if (st === "saved") return "تقدّمك محفوظ على حسابك ✓";
+    if (st === "saving") return "بيتحفظ…";
+    if (st === "error") return "فيه مشكلة في الحفظ — بنعيد المحاولة";
+    if (st === "off") return "مش متزامن";
+    return "جاهز";
+  }
+
+  function acctModal(mode, note) {
+    if (!window.DKAuth || !window.DKAuth.available()) {
+      openModal('<h3>الحساب</h3><p>مكتبة الحساب مش محمّلة. حدّث الصفحة وجرّب تاني.</p>' +
+        '<button class="btn btn-solid btn-block" id="acctClose" type="button">تمام</button>');
+      document.getElementById("acctClose").onclick = closeModal;
+      return;
+    }
+    var email = window.DKAuth.email();
+    if (email) return acctSignedIn(email, mode, note);
+    return acctSignedOut(mode, note);
+  }
+
+  function acctSignedOut(mode, note) {
+    var tab = mode === "up" ? "up" : "in";
+    openModal(
+      '<h3>' + (tab === "up" ? "حساب جديد" : "تسجيل الدخول") + '</h3>' +
+      '<p>سجّل دخولك، وتقدّمك ونتايج امتحاناتك ونصوص الكتابة تتحفظ على حسابك وتمشي معاك على أي جهاز.</p>' +
+      '<div class="auth-tabs">' +
+        '<button type="button" data-tab="in" class="' + (tab === "in" ? "on" : "") + '">دخول</button>' +
+        '<button type="button" data-tab="up" class="' + (tab === "up" ? "on" : "") + '">حساب جديد</button>' +
+      '</div>' +
+      '<label class="auth-lbl" for="acctEmail">الإيميل</label>' +
+      '<input class="inp de" id="acctEmail" type="email" inputmode="email" autocomplete="email" placeholder="name@example.com">' +
+      '<label class="auth-lbl" for="acctPass">كلمة السر</label>' +
+      '<input class="inp de" id="acctPass" type="password" autocomplete="' + (tab === "up" ? "new-password" : "current-password") + '" placeholder="••••••••">' +
+      '<div class="auth-msg" id="acctMsg">' + esc(note || "") + '</div>' +
+      '<button class="btn btn-solid btn-block" id="acctGo" type="button">' + (tab === "up" ? "اعمل الحساب" : "دخول") + '</button>' +
+      '<button class="btn btn-quiet btn-block" id="acctForgot" type="button">نسيت كلمة السر؟</button>'
+    );
+
+    [].forEach.call(modalBody.querySelectorAll("[data-tab]"), function (b) {
+      b.onclick = function () { acctSignedOut(b.dataset.tab, note); };
+    });
+
+    var go = function () {
+      var em = (document.getElementById("acctEmail").value || "").trim();
+      var pw = document.getElementById("acctPass").value || "";
+      var msg = document.getElementById("acctMsg");
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) { msg.textContent = "اكتب إيميل صحيح."; return; }
+      if (pw.length < 6) { msg.textContent = "كلمة السر ٦ حروف على الأقل — والأحسن ٨ أو أكتر."; return; }
+      var btn = document.getElementById("acctGo");
+      btn.disabled = true; btn.textContent = "لحظة…"; msg.textContent = "";
+      var p = tab === "up" ? window.DKAuth.signUp(em, pw) : window.DKAuth.signIn(em, pw);
+      p.then(function (r) {
+        if (r && r.needsConfirm) { closeModal(); toast("بعتنا لينك تأكيد على الإيميل — افتحه وارجع سجّل دخول."); return; }
+        closeModal();
+        toast(tab === "up" ? "تم إنشاء الحساب ✓" : "أهلاً بيك ✓");
+      }).catch(function (e) {
+        btn.disabled = false; btn.textContent = tab === "up" ? "اعمل الحساب" : "دخول";
+        msg.textContent = authErr(e);
+      });
+    };
+    document.getElementById("acctGo").onclick = go;
+    document.getElementById("acctPass").addEventListener("keydown", function (e) { if (e.key === "Enter") go(); });
+    document.getElementById("acctForgot").onclick = function () {
+      var em = (document.getElementById("acctEmail").value || "").trim();
+      var msg = document.getElementById("acctMsg");
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) { msg.textContent = "اكتب إيميلك الأول عشان نبعتلك لينك التغيير."; return; }
+      msg.textContent = "بنبعت…";
+      window.DKAuth.resetPassword(em).then(function () {
+        msg.textContent = "بعتنا لينك على " + em + " — افتحه من نفس الجهاز ده.";
+      }).catch(function (e) { msg.textContent = authErr(e); });
+    };
+  }
+
+  function acctSignedIn(email, mode, note) {
+    var st = window.DKAuth.syncState();
+    var html = '<h3>حسابك</h3>' +
+      '<p dir="ltr" style="font-family:var(--f-de);direction:ltr;text-align:left;color:var(--ink);word-break:break-all">' + esc(email) + '</p>' +
+      '<div class="auth-status ' + st + '" id="acctStatus">' + syncText(st) + '</div>';
+    if (mode === "pass" || mode === "newpass") {
+      html += '<label class="auth-lbl" for="acctPass">كلمة سر جديدة</label>' +
+        '<input class="inp de" id="acctPass" type="password" autocomplete="new-password" placeholder="••••••••">' +
+        '<div class="auth-msg" id="acctMsg">' + esc(note || "") + '</div>' +
+        '<button class="btn btn-solid btn-block" id="acctSavePw" type="button">احفظ كلمة السر</button>' +
+        '<button class="btn btn-quiet btn-block" id="acctBack" type="button">رجوع</button>';
+    } else {
+      html += '<button class="btn btn-ghost btn-block" id="acctOut" type="button">تسجيل الخروج</button>' +
+        '<button class="btn btn-quiet btn-block" id="acctPw" type="button">تغيير كلمة السر</button>';
+    }
+    openModal(html);
+
+    var out = document.getElementById("acctOut");
+    if (out) out.onclick = function () {
+      out.disabled = true; out.textContent = "بنخرج…";
+      window.DKAuth.signOut().then(function () { closeModal(); toast("خرجت. تقدّمك على الجهاز زي ما هو."); });
+    };
+    var pwBtn = document.getElementById("acctPw");
+    if (pwBtn) pwBtn.onclick = function () { acctSignedIn(email, "pass"); };
+    var back = document.getElementById("acctBack");
+    if (back) back.onclick = function () { acctSignedIn(email); };
+    var savePw = document.getElementById("acctSavePw");
+    if (savePw) savePw.onclick = function () {
+      var pw = document.getElementById("acctPass").value || "";
+      var msg = document.getElementById("acctMsg");
+      if (pw.length < 6) { msg.textContent = "كلمة السر ٦ حروف على الأقل."; return; }
+      savePw.disabled = true; savePw.textContent = "بيتحفظ…";
+      window.DKAuth.updatePassword(pw).then(function () { closeModal(); toast("كلمة السر اتغيرت ✓"); })
+        .catch(function (e) { savePw.disabled = false; savePw.textContent = "احفظ كلمة السر"; msg.textContent = authErr(e); });
+    };
+  }
+
+  if (window.DKAuth) window.DKAuth.onSync(function (st) {
+    var el = document.getElementById("acctStatus");
+    if (!el) return;
+    el.className = "auth-status " + st;
+    el.textContent = syncText(st);
+  });
 
   /* ---------- مكوّنات ---------- */
   function levelPills(activeId) {
@@ -403,9 +554,9 @@
       var wc = document.getElementById("wcHint");
       var upd = function () { wc.textContent = (wb.value.trim() ? wb.value.trim().split(/\s+/).length : 0) + " كلمة"; };
       upd();
-      wb.addEventListener("input", function () { S.drafts[key] = wb.value; upd(); });
+      wb.addEventListener("input", function () { S.drafts[key] = wb.value; S.dts[key] = Date.now(); upd(); });
       document.getElementById("checkBtn").onclick = function () {
-        S.drafts[key] = wb.value; save();
+        S.drafts[key] = wb.value; S.dts[key] = Date.now(); save();
         var r = window.GermanCheck.analyse(wb.value, m.schreiben);
         document.getElementById("fbBox").innerHTML = fbHtml(r);
         if (r.enough) markDone(key, lv, m);
@@ -730,6 +881,42 @@
   window.addEventListener("scroll", function () {
     document.getElementById("siteHead").classList.toggle("stuck", window.scrollY > 6);
   });
-  document.addEventListener("DOMContentLoaded", function () {});
+  /* ---------- تشغيل الحساب ---------- */
+  var acctBtn = document.getElementById("acctBtn");
+  if (acctBtn) acctBtn.onclick = function () { acctModal(); };
+
+  function bootAccount() {
+    acctLabel();
+    if (!window.DKAuth) return;
+    window.DKAuth.onChange(function (kind) {
+      acctLabel();
+      if (kind === "recovery") { acctModal("newpass", "اختار كلمة سر جديدة لحسابك."); return; }
+      var uid = window.DKAuth.uid();
+      var acctOpen = !modal.hidden && modalBody.innerHTML.indexOf("auth-status") > -1;
+      if (!uid) {
+        S = stateOf(loadFrom("dk.v1"));
+        route();
+        if (acctOpen) acctModal();
+        return;
+      }
+      var userKey = "dk.v1:u:" + uid;
+      var local = loadFrom(userKey), anon = loadFrom("dk.v1");
+      var stash = function (st) { try { localStorage.setItem(userKey, JSON.stringify(st)); } catch (e) {} };
+      window.DKAuth.pull().then(function (remote) {
+        S = stateOf(window.DKAuth.merge(window.DKAuth.merge(anon, local), remote || {}));
+        stash(S);
+        acctLabel(); route();
+        if (acctOpen) acctModal();
+        window.DKAuth.syncNow(S);
+      }).catch(function (e) {
+        console.warn("pull failed", e && e.message);
+        S = stateOf(window.DKAuth.merge(anon, local));
+        stash(S);
+        acctLabel(); route();
+        if (acctOpen) acctModal();
+      });
+    });
+  }
+  bootAccount();
   route();
 })();
